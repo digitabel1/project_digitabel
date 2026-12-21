@@ -5,6 +5,9 @@
 #   --uten-github   hopp over GitHub uten å spørre
 #   --virt          installer virt-manager (virtuelle maskiner) uten å spørre
 #   --uten-virt     hopp over virt-manager uten å spørre
+#   --nvidia        installer NVIDIA-drivere (RPM Fusion) uten å spørre
+#   --uten-nvidia   hopp over NVIDIA-drivere uten å spørre
+#                   (spørsmålet kommer bare hvis maskinen har et NVIDIA-kort)
 # Uten disse spør scriptet i starten.
 # Scriptet ber om sudo-passord når det trengs, og kan trygt kjøres flere ganger.
 
@@ -45,18 +48,30 @@ trap 'rm -rf "$TMP"' EXIT
 # ---------------------------------------------------------------------------
 GITHUB=""
 VIRT=""
+NVIDIA=""
 for arg in "$@"; do
   case "$arg" in
     --github)      GITHUB=ja ;;
     --uten-github) GITHUB=nei ;;
     --virt)        VIRT=ja ;;
     --uten-virt)   VIRT=nei ;;
+    --nvidia)      NVIDIA=ja ;;
+    --uten-nvidia) NVIDIA=nei ;;
     *) echo "Ukjent valg: $arg" >&2; exit 1 ;;
   esac
 done
 if [[ -z $VIRT ]]; then
   read -rp "Vil du installere virt-manager for virtuelle maskiner? [j/N] " svar
   [[ ${svar,,} == j* ]] && VIRT=ja || VIRT=nei
+fi
+NVIDIA_KORT=$(lspci 2>/dev/null | grep -iE 'vga|3d|display' | grep -i nvidia || true)
+if [[ -z $NVIDIA_KORT ]]; then
+  [[ $NVIDIA == ja ]] && echo "Fant ikke noe NVIDIA-kort, hopper over driverne."
+  NVIDIA=nei
+elif [[ -z $NVIDIA ]]; then
+  echo "Fant NVIDIA-kort: ${NVIDIA_KORT#*: }"
+  read -rp "Vil du installere NVIDIA-driverne fra RPM Fusion? [J/n] " svar
+  [[ ${svar,,} == n* ]] && NVIDIA=nei || NVIDIA=ja
 fi
 if [[ -z $GITHUB ]]; then
   read -rp "Vil du sette opp GitHub (SSH-nøkkel og ~/git_prosjekter)? [j/N] " svar
@@ -122,6 +137,41 @@ aktiver_rpmfusion() {
   if rpm -q ffmpeg-free &>/dev/null; then
     sudo dnf swap -y ffmpeg-free ffmpeg --allowerasing
     ok "Byttet ffmpeg-free med full ffmpeg"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# NVIDIA-drivere fra RPM Fusion (akmod-nvidia), med Secure Boot-støtte.
+# Med Secure Boot på lages en egen nøkkel som modulen signeres med. Den må
+# godkjennes (Enroll MOK) i et blått skjermbilde ved neste omstart.
+# Støtter kort fra ca. 2017 og nyere (GTX 16/RTX); eldre kort trenger legacy-driver.
+# ---------------------------------------------------------------------------
+NVIDIA_MOK=nei
+
+installer_nvidia() {
+  steg "Installerer NVIDIA-drivere"
+  sudo dnf install -y akmods kmodtool mokutil openssl
+
+  if grep -qi 'SecureBoot enabled' <<<"$(mokutil --sb-state 2>/dev/null || true)"; then
+    local nokkel=/etc/pki/akmods/certs/public_key.der
+    [[ -f $nokkel ]] || sudo kmodgenca -a
+    if grep -qi 'already enrolled' <<<"$(sudo mokutil --test-key "$nokkel" 2>&1 || true)"; then
+      ok "Secure Boot-nøkkelen er allerede godkjent"
+    else
+      info "Secure Boot er på. Velg et enkelt engangspassord; du trenger det ved omstart."
+      sudo mokutil --import "$nokkel"
+      NVIDIA_MOK=ja
+    fi
+  fi
+
+  sudo dnf install -y akmod-nvidia xorg-x11-drv-nvidia-cuda libva-nvidia-driver
+  info "Bygger kjernemodulen, det kan ta noen minutter …"
+  sudo akmods --force
+  sudo dracut --force
+  if modinfo -F version nvidia &>/dev/null; then
+    ok "NVIDIA-driver $(modinfo -F version nvidia) er bygget"
+  else
+    info "Modulen er ikke ferdig ennå. Sjekk med: modinfo -F version nvidia"
   fi
 }
 
@@ -1113,6 +1163,7 @@ vis_github_nokkel() {
 # ---------------------------------------------------------------------------
 installer_cosmic
 aktiver_rpmfusion
+if [[ $NVIDIA == ja ]]; then installer_nvidia; fi
 installer_helium
 installer_chromium
 installer_bitwarden_utvidelse
@@ -1137,6 +1188,14 @@ fiks_greeter_tastatur
 if [[ $GITHUB == ja ]]; then sett_opp_github; fi
 
 steg "Ferdig!"
+if [[ $NVIDIA == ja ]]; then
+  info "NVIDIA: start maskinen på nytt for å ta i bruk driveren."
+fi
+if [[ $NVIDIA_MOK == ja ]]; then
+  printf '\n\033[1;33m==> Viktig ved neste omstart (Secure Boot)\033[0m\n'
+  info "Et blått MOK-skjermbilde dukker opp: velg Enroll MOK -> Continue -> Yes,"
+  info "skriv passordet du nettopp valgte, og velg Reboot. Ellers lastes ikke NVIDIA-driveren."
+fi
 if [[ $COSMIC_NYINSTALLERT == ja ]]; then
   info "COSMIC eller innloggingsskjermen er nettopp satt opp: start maskinen på nytt."
 fi
