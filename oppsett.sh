@@ -3,7 +3,9 @@
 # Kjør som vanlig bruker:  bash oppsett.sh
 #   --github        sett opp GitHub (SSH-nøkkel, git-identitet for ~/git_prosjekter) uten å spørre
 #   --uten-github   hopp over GitHub uten å spørre
-# Uten noen av dem spør scriptet i starten.
+#   --virt          installer virt-manager (virtuelle maskiner) uten å spørre
+#   --uten-virt     hopp over virt-manager uten å spørre
+# Uten disse spør scriptet i starten.
 # Scriptet ber om sudo-passord når det trengs, og kan trygt kjøres flere ganger.
 
 set -euo pipefail
@@ -42,13 +44,20 @@ trap 'rm -rf "$TMP"' EXIT
 # Valg i starten, så resten kan gå uten tilsyn
 # ---------------------------------------------------------------------------
 GITHUB=""
+VIRT=""
 for arg in "$@"; do
   case "$arg" in
     --github)      GITHUB=ja ;;
     --uten-github) GITHUB=nei ;;
+    --virt)        VIRT=ja ;;
+    --uten-virt)   VIRT=nei ;;
     *) echo "Ukjent valg: $arg" >&2; exit 1 ;;
   esac
 done
+if [[ -z $VIRT ]]; then
+  read -rp "Vil du installere virt-manager for virtuelle maskiner? [j/N] " svar
+  [[ ${svar,,} == j* ]] && VIRT=ja || VIRT=nei
+fi
 if [[ -z $GITHUB ]]; then
   read -rp "Vil du sette opp GitHub (SSH-nøkkel og ~/git_prosjekter)? [j/N] " svar
   [[ ${svar,,} == j* ]] && GITHUB=ja || GITHUB=nei
@@ -65,6 +74,35 @@ fi
 # Be om sudo én gang i starten og hold det i live mens scriptet kjører
 sudo -v
 while true; do sudo -n true; sleep 50; kill -0 "$$" || exit; done 2>/dev/null &
+
+# ---------------------------------------------------------------------------
+# COSMIC: installer skrivebordet hvis det mangler (f.eks. på Fedora Workstation),
+# og gjør cosmic-greeter til innloggingsskjerm.
+# ---------------------------------------------------------------------------
+COSMIC_NYINSTALLERT=nei
+
+installer_cosmic() {
+  steg "Sjekker at COSMIC er installert"
+  if rpm -q cosmic-session cosmic-greeter &>/dev/null; then
+    ok "COSMIC er allerede installert"
+  else
+    sudo dnf install -y @cosmic-desktop-environment
+    rpm -q cosmic-greeter &>/dev/null || sudo dnf install -y cosmic-greeter
+    COSMIC_NYINSTALLERT=ja
+    ok "COSMIC installert"
+  fi
+
+  local dm
+  dm=$(basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null)" 2>/dev/null || true)
+  if [[ $dm == cosmic-greeter.service ]]; then
+    ok "cosmic-greeter er allerede innloggingsskjerm"
+  else
+    # --force bytter ut den gamle (f.eks. gdm); den nye tas i bruk ved omstart
+    sudo systemctl enable --force cosmic-greeter.service
+    COSMIC_NYINSTALLERT=ja
+    ok "cosmic-greeter er satt som innloggingsskjerm (byttet fra ${dm:-ingen})"
+  fi
+}
 
 # ---------------------------------------------------------------------------
 # RPM Fusion (free + nonfree) og full ffmpeg (trengs bl.a. for OBS-kodeker)
@@ -1073,6 +1111,7 @@ vis_github_nokkel() {
 # ---------------------------------------------------------------------------
 # Kjør stegene
 # ---------------------------------------------------------------------------
+installer_cosmic
 aktiver_rpmfusion
 installer_helium
 installer_chromium
@@ -1090,7 +1129,7 @@ installer_nextcloud
 sett_opp_oo7
 fiks_nextcloud_ikoner
 installer_obs
-installer_virt_manager
+if [[ $VIRT == ja ]]; then installer_virt_manager; fi
 sett_opp_cosmic_utseende
 sett_opp_arbeidsomrader
 sett_opp_snarveier
@@ -1098,6 +1137,9 @@ fiks_greeter_tastatur
 if [[ $GITHUB == ja ]]; then sett_opp_github; fi
 
 steg "Ferdig!"
+if [[ $COSMIC_NYINSTALLERT == ja ]]; then
+  info "COSMIC eller innloggingsskjermen er nettopp satt opp: start maskinen på nytt."
+fi
 info "Logg ut og inn igjen så oo7, panelet og de nye ikonene tas i bruk."
 info "Aksentfargen: åpne Innstillinger > Utseende én gang, så bygges temaet med oransje."
 if [[ $NEXTCLOUD_NY_KONTO == ja ]]; then
